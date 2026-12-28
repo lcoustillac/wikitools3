@@ -177,9 +177,7 @@ class Page(object):
         if "invalid" in response["query"]["pages"][str(self.pageid)]:
             raise BadTitle(self.title)
         if "title" in response["query"]["pages"][str(self.pageid)]:
-            self.title = response["query"]["pages"][str(self.pageid)]["title"].encode(
-                "utf-8"
-            )
+            self.title = response["query"]["pages"][str(self.pageid)]["title"]
             self.namespace = int(response["query"]["pages"][str(self.pageid)]["ns"])
             if self.namespace != 0:
                 self.unprefixedtitle = self.title.split(":", 1)[1]
@@ -367,7 +365,7 @@ class Page(object):
                 raise NoPage
         self.wikitext = response["query"]["pages"][str(self.pageid)]["revisions"][0][
             "*"
-        ].encode("utf-8")
+        ]
         self.lastedittime = response["query"]["pages"][str(self.pageid)]["revisions"][
             0
         ]["timestamp"]
