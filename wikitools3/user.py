@@ -193,7 +193,7 @@ class User:
             params["allowusertalk"] = ""
         if reblock:
             params["reblock"] = ""
-        req = api.APIRequest(self.site, params, write=False)
+        req = api.APIRequest(self.site, params, write=True)
         res = req.query()
         if "block" in res:
             self.blocked = True
@@ -209,7 +209,7 @@ class User:
         params = {"action": "unblock", "user": self.name, "token": token}
         if reason:
             params["reason"] = reason
-        req = api.APIRequest(self.site, params, write=False)
+        req = api.APIRequest(self.site, params, write=True)
         res = req.query()
         if "unblock" in res:
             self.blocked = False
