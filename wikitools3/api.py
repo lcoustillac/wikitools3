@@ -53,6 +53,10 @@ class APIDisabled(APIError):
     """API not enabled"""
 
 
+class AmbiguousWriteError(APIError):
+    pass
+
+
 class APIRequest:
     """A request to the site's API"""
 
@@ -60,7 +64,8 @@ class APIRequest:
         """
         wiki - A Wiki object
         data - API parameters in the form of a dict
-        write - set to True if doing a write query, so it won't try again on error
+        write - set to True for write requests to prevent retries on ambiguous errors
+                (explicit maxlag rejections may still be retried)
         multipart - use multipart data transfer, required for file uploads,
         requires the poster3 package
 
@@ -166,17 +171,15 @@ in a future release, use the new queryGen function instead
 for queries requring multiple requests""",
                 FutureWarning,
             )
-        data = False
-        while not data:
+        data = None
+        while data is None:
             rawdata = self.__getRaw()
             data = self.__parseJSON(rawdata)
-            if not data and type(data) is APIListResult:
-                break
         if "error" in data:
             if self.iswrite and data["error"]["code"] == "blocked":
                 raise wiki.UserBlocked(data["error"]["info"])
             raise APIError(data["error"]["code"], data["error"]["info"])
-        if "query-continue" in data and querycontinue:
+        if not self.iswrite and "query-continue" in data and querycontinue:
             data = self.__longQuery(data)
         return data
 
@@ -188,18 +191,16 @@ for queries requring multiple requests""",
         Loosely based on the recommended implementation on mediawiki.org
 
         """
+        if self.iswrite:
+            raise APIError("queryGen cannot be used for write requests")
         reqcopy = copy.deepcopy(self.request)
         self.changeParam("continue", "")
         while True:
-            data = False
-            while not data:
+            data = None
+            while data is None:
                 rawdata = self.__getRaw()
                 data = self.__parseJSON(rawdata)
-                if not data and type(data) is APIListResult:
-                    break
             if "error" in data:
-                if self.iswrite and data["error"]["code"] == "blocked":
-                    raise wiki.UserBlocked(data["error"]["info"])
                 raise APIError(data["error"]["code"], data["error"]["info"])
             yield data
             if "continue" not in data:
@@ -298,43 +299,38 @@ for queries requring multiple requests""",
         return data
 
     def __parseJSON(self, data):
-        maxlag = True
-        while maxlag:
-            try:
-                maxlag = False
-                parsed = json.loads(data.read())
-                content = None
-                if isinstance(parsed, dict):
-                    content = APIResult(parsed)
-                    content.response = self.response.items()
-                elif isinstance(parsed, list):
-                    content = APIListResult(parsed)
-                    content.response = self.response.items()
-                else:
-                    content = parsed
-                if "error" in content:
-                    error = content["error"]["code"]
-                    if error == "maxlag":
-                        lagtime = int(
-                            re.search("(\d+) seconds", content["error"]["info"]).group(
-                                1
-                            )
-                        )
-                        lagtime = min(lagtime, self.wiki.maxwaittime)
-                        print(f"Server lag, sleeping for {str(lagtime)} seconds")
-                        maxlag = True
-                        time.sleep(int(lagtime) + 0.5)
-                        return False
-            except:  # Something's wrong with the data...
-                data.seek(0)
-                if (
-                    "MediaWiki API is not enabled for this site. Add the following line to your LocalSettings.php<pre><b>$wgEnableAPI=true;</b></pre>"
-                    in data.read()
-                ):
-                    raise APIDisabled("The API is not enabled on this site")
-                print("Invalid JSON, trying request again")
-                # FIXME: Would be nice if this didn't just go forever if its never going to work
-                return False
+        raw = data.read()
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            disabled = "MediaWiki API is not enabled for this site. Add the following line to your LocalSettings.php<pre><b>$wgEnableAPI=true;</b></pre>"
+            if (disabled if isinstance(raw, str) else disabled.encode()) in raw:
+                raise APIDisabled("The API is not enabled on this site") from exc
+            if self.iswrite:
+                raise AmbiguousWriteError("Invalid JSON response to write; check whether the action succeeded") from exc
+            if self.sleep >= self.wiki.maxwaittime:
+                raise APIError("Invalid JSON response") from exc
+            print(f"Invalid JSON, trying request again in {self.sleep} seconds")
+            time.sleep(self.sleep + 0.5)
+            self.sleep += 5
+            return None
+
+        if self.iswrite and (not isinstance(parsed, dict) or not parsed):
+            raise AmbiguousWriteError("Unexpected write response; check whether the action succeeded")
+        if not isinstance(parsed, (dict, list)):
+            raise APIError("Unexpected API response")
+
+        content = APIResult(parsed) if isinstance(parsed, dict) else APIListResult(parsed)
+        content.response = self.response.items()
+        if isinstance(content, dict):
+            error = content.get("error")
+            if isinstance(error, dict) and error.get("code") == "maxlag":
+                match = re.search(r"(\d+(?:\.\d+)?) seconds", str(error.get("info", "")))
+                if match:
+                    lagtime = min(float(match.group(1)), self.wiki.maxwaittime)
+                    print(f"Server lag, sleeping for {lagtime} seconds")
+                    time.sleep(lagtime + 0.5)
+                    return None
         return content
 
 
